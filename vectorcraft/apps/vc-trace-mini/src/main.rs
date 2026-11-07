@@ -67,6 +67,8 @@ CAD POST-PROCESSING & GEOMETRIC SHAPING:
         --clean                    Remove duplicate points and collinear anchors
         --offset <DELTA>           Dilation/erosion (+px for bleed/seam allowance, -px for inset)
         --unite-same-color         Boolean merge all shapes sharing the same color
+        --width-mm <MM>            Inject physical CAD width in mm (for 1:1 VStitcher drape)
+        --dpi <DPI>                Inject physical CAD DPI (e.g. 72, 96, 300)
 
 OUTPUT & DIAGNOSTICS:
         --json                     Output JSON summary of paths, anchors, timing and palette
@@ -129,11 +131,30 @@ fn bezpath_to_svg_d(bp: &BezPath) -> String {
     d
 }
 
-fn render_svg(result: &TraceResult, width: u32, height: u32) -> String {
+fn render_svg(
+    result: &TraceResult,
+    width: u32,
+    height: u32,
+    width_mm: Option<f64>,
+    dpi: Option<f64>,
+) -> String {
     let mut svg = String::with_capacity(32 * 1024);
+    let size_attrs = if let Some(w_mm) = width_mm {
+        let aspect = height as f64 / (width.max(1) as f64);
+        let h_mm = w_mm * aspect;
+        format!(r#"width="{w_mm:.2}mm" height="{h_mm:.2}mm" "#)
+    } else if let Some(d) = dpi {
+        let d_safe = d.max(1.0);
+        let w_in = width as f64 / d_safe;
+        let h_in = height as f64 / d_safe;
+        format!(r#"width="{w_in:.3}in" height="{h_in:.3}in" "#)
+    } else {
+        format!(r#"width="{width}" height="{height}" "#)
+    };
+
     let _ = writeln!(
         svg,
-        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}">"#
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" {size_attrs}>"#
     );
 
     // Defs for linear gradients if generated
@@ -281,6 +302,8 @@ fn run() -> Result<(), String> {
     let mut clean_override: bool = false;
     let mut offset_override: Option<f64> = None;
     let mut unite_override: bool = false;
+    let mut width_mm_override: Option<f64> = None;
+    let mut dpi_override: Option<f64> = None;
     let mut json_params: Option<String> = None;
     let mut output_json = false;
 
@@ -394,6 +417,16 @@ fn run() -> Result<(), String> {
             "--unite-same-color" => {
                 unite_override = true;
             }
+            "--width-mm" => {
+                if let Some(v) = it.next().and_then(|s| s.parse().ok()) {
+                    width_mm_override = Some(v);
+                }
+            }
+            "--dpi" => {
+                if let Some(v) = it.next().and_then(|s| s.parse().ok()) {
+                    dpi_override = Some(v);
+                }
+            }
             "--params" => {
                 json_params = it.next().cloned();
             }
@@ -443,6 +476,18 @@ fn run() -> Result<(), String> {
     let mut params = preset(&preset_name)
         .or_else(|| preset("Flat Logo"))
         .unwrap_or_default();
+
+    // Enforce palette color count for dedicated multi-color presets
+    if preset_name == "3 Colors" {
+        params.colors = 3;
+        params.mode = Mode::Color;
+    } else if preset_name == "6 Colors" {
+        params.colors = 6;
+        params.mode = Mode::Color;
+    } else if preset_name == "16 Colors" {
+        params.colors = 16;
+        params.mode = Mode::Color;
+    }
 
     if let Some(m) = mode_override {
         match m.to_ascii_lowercase().as_str() {
@@ -505,7 +550,7 @@ fn run() -> Result<(), String> {
     let trace_ms = t_trace.elapsed().as_secs_f64() * 1000.0;
     let raw_anchors = result.anchor_count();
 
-    // 1. Boolean unite shapes sharing the same color
+    // 1. Boolean unite shapes sharing the same color while preserving layer stacking order
     if unite_override {
         let mut color_groups: std::collections::BTreeMap<[u8; 3], Vec<usize>> = std::collections::BTreeMap::new();
         for (idx, p) in result.paths.iter().enumerate() {
@@ -514,8 +559,8 @@ fn run() -> Result<(), String> {
             }
         }
 
-        let mut new_paths = Vec::new();
-        let mut united_indices = std::collections::BTreeSet::new();
+        let mut replacements: std::collections::HashMap<usize, TracedPath> = std::collections::HashMap::new();
+        let mut skipped_indices: std::collections::HashSet<usize> = std::collections::HashSet::new();
 
         for (color, indices) in color_groups {
             if indices.len() > 1 {
@@ -526,25 +571,35 @@ fn run() -> Result<(), String> {
                 let united = unite_all(&path_refs);
                 if !united.is_empty() {
                     let total_px: usize = indices.iter().map(|&i| result.paths[i].pixels).sum();
-                    new_paths.push(TracedPath {
-                        path: united,
-                        color,
-                        pixels: total_px,
-                        stroke: None,
-                        shape: None,
-                        gradient: None,
-                        square_caps: false,
-                    });
-                    united_indices.extend(indices);
+                    let first_idx = indices[0];
+                    replacements.insert(
+                        first_idx,
+                        TracedPath {
+                            path: united,
+                            color,
+                            pixels: total_px,
+                            stroke: None,
+                            shape: None,
+                            gradient: None,
+                            square_caps: false,
+                        },
+                    );
+                    for &subsequent in &indices[1..] {
+                        skipped_indices.insert(subsequent);
+                    }
                 }
             }
         }
+
+        let mut ordered_paths = Vec::with_capacity(result.paths.len());
         for (idx, p) in result.paths.into_iter().enumerate() {
-            if !united_indices.contains(&idx) {
-                new_paths.push(p);
+            if let Some(united_path) = replacements.remove(&idx) {
+                ordered_paths.push(united_path);
+            } else if !skipped_indices.contains(&idx) {
+                ordered_paths.push(p);
             }
         }
-        result.paths = new_paths;
+        result.paths = ordered_paths;
     }
 
     // 2. Path dilation / erosion (offset)
@@ -576,7 +631,7 @@ fn run() -> Result<(), String> {
     }
 
     // Render SVG
-    let svg = render_svg(&result, raster.width, raster.height);
+    let svg = render_svg(&result, raster.width, raster.height, width_mm_override, dpi_override);
     let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
     // Palette hex codes
@@ -593,6 +648,8 @@ fn run() -> Result<(), String> {
             "status": "success",
             "width": raster.width,
             "height": raster.height,
+            "widthMm": width_mm_override,
+            "dpi": dpi_override,
             "pathCount": result.paths.len(),
             "rawAnchorCount": raw_anchors,
             "anchorCount": result.anchor_count(),
@@ -605,12 +662,13 @@ fn run() -> Result<(), String> {
                 "totalMs": total_ms
             },
             "outputFile": target_out,
-            "svgLength": svg.len()
+            "svgLength": svg.len(),
+            "svg": if target_out.is_none() { Some(&svg) } else { None }
         });
         println!("{}", serde_json::to_string_pretty(&meta).unwrap());
     }
 
-    // Save SVG file or print to stdout
+    // Save SVG file or print to stdout (only when NOT output_json)
     if let Some(ref out_file) = target_out {
         fs::write(out_file, &svg)
             .map_err(|e| format!("Failed to write SVG to '{out_file}': {e}"))?;
@@ -624,7 +682,7 @@ fn run() -> Result<(), String> {
                 out_file
             );
         }
-    } else {
+    } else if !output_json {
         print!("{svg}");
     }
 

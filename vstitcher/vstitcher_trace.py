@@ -23,28 +23,29 @@ from pathlib import Path
 
 def find_vectorcraft_cli():
     """Locate the vectorizer CLI binary (prioritizing 2.4MB vc-trace-mini, falling back to vectorcraft-cli)."""
+    exe_suffix = ".exe" if sys.platform == "win32" else ""
     # 1. First priority: Lightweight 2.4MB vc-trace-mini
     mini_candidates = [
-        Path(__file__).resolve().parent / "bin" / "vc-trace-mini",
-        Path(__file__).resolve().parent.parent / "bin" / "vc-trace-mini",
-        Path(__file__).resolve().parent.parent / "vectorcraft" / "target" / "release" / "vc-trace-mini",
-        Path.home() / "Documents" / "Developer" / "vectorcraft" / "target" / "release" / "vc-trace-mini",
+        Path(__file__).resolve().parent / "bin" / f"vc-trace-mini{exe_suffix}",
+        Path(__file__).resolve().parent.parent / "bin" / f"vc-trace-mini{exe_suffix}",
+        Path(__file__).resolve().parent.parent / "vectorcraft" / "target" / "release" / f"vc-trace-mini{exe_suffix}",
+        Path.home() / "Documents" / "Developer" / "vectorcraft" / "target" / "release" / f"vc-trace-mini{exe_suffix}",
     ]
     for c in mini_candidates:
         if c.is_file() and os.access(c, os.X_OK):
             return str(c), True
 
     import shutil
-    sys_mini = shutil.which("vc-trace-mini")
+    sys_mini = shutil.which(f"vc-trace-mini{exe_suffix}")
     if sys_mini:
         return sys_mini, True
 
     # 2. Fallback: Full 59MB vectorcraft-cli
     full_candidates = [
-        Path(__file__).resolve().parent / "bin" / "vectorcraft-cli",
-        Path(__file__).resolve().parent.parent / "bin" / "vectorcraft-cli",
-        Path(__file__).resolve().parent.parent / "vectorcraft" / "target" / "release" / "vectorcraft-cli",
-        Path.home() / "Documents" / "Developer" / "vectorcraft" / "target" / "release" / "vectorcraft-cli",
+        Path(__file__).resolve().parent / "bin" / f"vectorcraft-cli{exe_suffix}",
+        Path(__file__).resolve().parent.parent / "bin" / f"vectorcraft-cli{exe_suffix}",
+        Path(__file__).resolve().parent.parent / "vectorcraft" / "target" / "release" / f"vectorcraft-cli{exe_suffix}",
+        Path.home() / "Documents" / "Developer" / "vectorcraft" / "target" / "release" / f"vectorcraft-cli{exe_suffix}",
     ]
     for c in full_candidates:
         if c.is_file() and os.access(c, os.X_OK):
@@ -144,6 +145,8 @@ def trace_for_vstitcher(
             cmd.extend(["--offset", str(float(offset))])
         if unite_same_color:
             cmd.append("--unite-same-color")
+        if target_width_mm is not None:
+            cmd.extend(["--width-mm", str(float(target_width_mm))])
 
         proc = subprocess.run(cmd, capture_output=True, text=True, check=True)
         try:
@@ -190,8 +193,8 @@ def trace_for_vstitcher(
 
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
-    # Optional metric physical scaling injection for Browzwear VStitcher
-    if target_width_mm and out_file.is_file():
+    # Fallback metric physical scaling injection when running legacy vectorcraft-cli
+    if not is_mini and target_width_mm and out_file.is_file():
         with open(out_file, "r", encoding="utf-8") as f:
             svg_text = f.read()
         import re

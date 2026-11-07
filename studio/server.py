@@ -32,9 +32,9 @@ from vectorizer import ImageVectorizer, load_image
 def get_vectorcraft_bin():
     """Find best available VectorCraft binary: vc-trace-mini (2.4MB) or vectorcraft-cli (59MB)."""
     mini_candidates = [
-        os.path.abspath(os.path.join(CURRENT_DIR, "..", "bin", "vc-trace-mini")),
         os.path.abspath(os.path.join(CURRENT_DIR, "bin", "vc-trace-mini")),
-        os.path.abspath(os.path.join(CURRENT_DIR, "..", "vectorcraft", "target", "release", "vc-trace-mini")),
+        os.path.abspath(os.path.join(CURRENT_DIR, "..", "VC_Trace-CLI", "bin", "vc-trace-mini")),
+        os.path.abspath(os.path.join(CURRENT_DIR, "..", "VC_Trace-CLI", "vectorcraft", "target", "release", "vc-trace-mini")),
         os.path.expanduser("~/Documents/Developer/vectorcraft/target/release/vc-trace-mini"),
     ]
     for c in mini_candidates:
@@ -42,8 +42,7 @@ def get_vectorcraft_bin():
             return c, True
 
     full_candidates = [
-        os.path.abspath(os.path.join(CURRENT_DIR, "..", "vectorcraft", "target", "release", "vectorcraft-cli")),
-        os.path.abspath(os.path.join(CURRENT_DIR, "..", "bin", "vectorcraft-cli")),
+        os.path.abspath(os.path.join(CURRENT_DIR, "..", "VC_Trace-CLI", "vectorcraft", "target", "release", "vectorcraft-cli")),
         os.path.expanduser("~/Documents/Developer/vectorcraft/target/release/vectorcraft-cli"),
     ]
     for c in full_candidates:
@@ -55,7 +54,8 @@ def get_vectorcraft_bin():
 
 def run_vectorcraft(image_bytes, preset="Flat Logo", colors=8, ignore_white=True,
                     method="overlapping", shapes=True, snap_curves=True,
-                    strokes=False, stroke_width=10, noise=10, simplify=None):
+                    strokes=False, stroke_width=10, noise=10, simplify=None,
+                    unite_same_color=False, width_mm=None):
     """Execute VectorCraft native Rust vectorizer via headless CLI."""
     bin_path, is_mini = get_vectorcraft_bin()
     if not bin_path:
@@ -104,6 +104,10 @@ def run_vectorcraft(image_bytes, preset="Flat Logo", colors=8, ignore_white=True
                 cmd.extend(["--strokes", "--stroke-width", str(float(stroke_width))])
             if simplify is not None and float(simplify) > 0.0:
                 cmd.extend(["--simplify", str(float(simplify))])
+            if unite_same_color:
+                cmd.append("--unite-same-color")
+            if width_mm is not None:
+                cmd.extend(["--width-mm", str(float(width_mm))])
 
             proc = subprocess.run(cmd, capture_output=True, text=True, check=True)
             try:
@@ -467,6 +471,9 @@ class VectorizerHandler(BaseHTTPRequestHandler):
                     "engine": "python",
                 }
 
+            vc_unite = payload.get("unite", False)
+            vc_width_mm = payload.get("width_mm")
+
             def execute_vectorcraft():
                 res = run_vectorcraft(
                     image_bytes,
@@ -480,6 +487,8 @@ class VectorizerHandler(BaseHTTPRequestHandler):
                     stroke_width=vc_stroke_width,
                     noise=vc_noise,
                     simplify=simplify,
+                    unite_same_color=vc_unite,
+                    width_mm=vc_width_mm,
                 )
                 res["raster_width"] = w
                 res["raster_height"] = h
