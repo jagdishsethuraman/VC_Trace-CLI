@@ -249,6 +249,23 @@
       border-color: var(--border-focus);
     }
 
+    .vc-input {
+      width: 100%;
+      height: 28px;
+      background: var(--bg-input);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: var(--radius-sm);
+      color: #fff;
+      font-size: 12px;
+      padding: 0 8px;
+      outline: none;
+      font-family: var(--font-mono);
+      transition: all 0.15s ease;
+    }
+    .vc-input:focus {
+      border-color: var(--border-focus);
+    }
+
     /* SLIDERS */
     .slider-wrap {
       display: flex;
@@ -642,14 +659,6 @@
             <option value="3 Colors">3 Colors</option>
             <option value="6 Colors" selected>6 Colors</option>
             <option value="16 Colors">16 Colors</option>
-            <option value="Shades of Gray">Shades of Gray</option>
-            <option value="Black and White Logo">Black and White Logo</option>
-            <option value="Sketched Art">Sketched Art</option>
-            <option value="Silhouettes">Silhouettes</option>
-            <option value="Line Art">Line Art</option>
-            <option value="Technical Drawing">Technical Drawing</option>
-            <option value="Outline">Outline</option>
-            <option value="Flat Logo">Flat Logo</option>
           </select>
         </div>
 
@@ -695,7 +704,31 @@
           </div>
         </div>
 
-        <label class="toggle-row">
+        <!-- ADVANCED TRACE OPTIONS -->
+        <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--border-subtle);">
+          <label class="toggle-row">
+            <span>Ignore Outer Background Only</span>
+            <input type="checkbox" id="chkIgnoreBg" checked>
+          </label>
+          <label class="toggle-row">
+            <span>Unite Same-Color (Compound Paths)</span>
+            <input type="checkbox" id="chkUnite">
+          </label>
+          <div class="control-row">
+            <div class="control-label-row">
+              <span>Garment Width (mm):</span>
+            </div>
+            <input type="number" id="inputWidthMm" class="vc-input" value="250" min="10" max="2000" step="10">
+          </div>
+          <div class="control-row">
+            <div class="control-label-row">
+              <span>Spot Colors Filter:</span>
+            </div>
+            <input type="text" id="inputKeepColors" class="vc-input" placeholder="#HEX, #HEX (e.g. #811599, #ffb805)">
+          </div>
+        </div>
+
+        <label class="toggle-row" style="margin-top: 6px;">
           <span>Auto-recompute on change</span>
           <input type="checkbox" id="chkLiveUpdate" checked>
         </label>
@@ -802,6 +835,10 @@
       preset: '6 Colors',
       view: 'Tracing Result',
       simplify: 0.0,
+      ignoreBackground: true,
+      uniteSameColor: false,
+      widthMm: 250,
+      keepColors: '',
       svgData: '',
       curtainActive: false,
       isTracing: false,
@@ -820,6 +857,10 @@
     const sliderSimplify = document.getElementById('sliderSimplify');
     const statSimplifyVal = document.getElementById('statSimplifyVal');
     const chkLiveUpdate = document.getElementById('chkLiveUpdate');
+    const chkIgnoreBg = document.getElementById('chkIgnoreBg');
+    const chkUnite = document.getElementById('chkUnite');
+    const inputWidthMm = document.getElementById('inputWidthMm');
+    const inputKeepColors = document.getElementById('inputKeepColors');
     const dropzone = document.getElementById('dropzone');
     const fileInput = document.getElementById('fileInput');
     const sampleChips = document.getElementById('sampleChips');
@@ -869,6 +910,33 @@
 
     sliderSimplify.addEventListener('change', () => {
       if (chkLiveUpdate.checked && state.image) {
+        executeTrace();
+      }
+    });
+
+    chkIgnoreBg.addEventListener('change', () => {
+      state.ignoreBackground = chkIgnoreBg.checked;
+      if (chkLiveUpdate.checked && state.image) executeTrace();
+    });
+
+    chkUnite.addEventListener('change', () => {
+      state.uniteSameColor = chkUnite.checked;
+      if (chkLiveUpdate.checked && state.image) executeTrace();
+    });
+
+    inputWidthMm.addEventListener('change', () => {
+      state.widthMm = parseFloat(inputWidthMm.value) || 250;
+      if (chkLiveUpdate.checked && state.image) executeTrace();
+    });
+
+    inputKeepColors.addEventListener('change', () => {
+      state.keepColors = inputKeepColors.value.trim();
+      if (chkLiveUpdate.checked && state.image) executeTrace();
+    });
+
+    inputKeepColors.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        state.keepColors = inputKeepColors.value.trim();
         executeTrace();
       }
     });
@@ -1022,6 +1090,10 @@
           snap_curves: true,
           overlapping: true,
           ignore_white: true,
+          ignore_background: state.ignoreBackground,
+          unite: state.uniteSameColor,
+          width_mm: state.widthMm || null,
+          keep_colors: state.keepColors ? state.keepColors.split(',').map(s => s.trim()).filter(Boolean) : null,
         };
 
         const res = await fetch('/api/vectorize', {

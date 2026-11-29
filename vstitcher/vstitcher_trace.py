@@ -79,6 +79,8 @@ def trace_for_vstitcher(
     clean: bool = False,
     offset: float = None,
     unite_same_color: bool = False,
+    ignore_background: bool = False,
+    keep_colors: list = None,
 ) -> dict:
     """
     Vectorize artwork for Browzwear VStitcher.
@@ -145,6 +147,11 @@ def trace_for_vstitcher(
             cmd.extend(["--offset", str(float(offset))])
         if unite_same_color:
             cmd.append("--unite-same-color")
+        if ignore_background:
+            cmd.append("--ignore-background")
+        if keep_colors:
+            colors_str = ",".join(keep_colors) if isinstance(keep_colors, (list, tuple)) else str(keep_colors)
+            cmd.extend(["--keep-colors", colors_str])
         if target_width_mm is not None:
             cmd.extend(["--width-mm", str(float(target_width_mm))])
 
@@ -240,6 +247,8 @@ def main():
     parser.add_argument("--clean", action="store_true", help="Remove collinear and duplicate anchors")
     parser.add_argument("--offset", type=float, help="Offset path (+px dilation/bleed, -px inset)")
     parser.add_argument("--unite", action="store_true", help="Boolean union merge same-color shapes into compound paths")
+    parser.add_argument("--ignore-background", action="store_true", help="Leave out only background reaching image edges (preserves enclosed shapes)")
+    parser.add_argument("--keep-colors", help="Comma-separated hex colors to trace (e.g. '#ff0000,#00ff00')")
 
     args = parser.parse_args()
 
@@ -259,6 +268,8 @@ def main():
             clean=args.clean,
             offset=args.offset,
             unite_same_color=args.unite,
+            ignore_background=args.ignore_background,
+            keep_colors=args.keep_colors,
         )
         print("\n" + "=" * 55)
         print("  ⚡ VStitcher Artwork Vectorization Complete")

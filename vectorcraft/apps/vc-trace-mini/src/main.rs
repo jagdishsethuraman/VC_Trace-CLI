@@ -52,6 +52,9 @@ PARAMETER OVERRIDES:
         --ignore-white             Omit white background regions (default for logos)
         --no-ignore-white          Preserve white background shapes
         --ignore-color <#HEX>      Omit custom background color (e.g. '#ffffff')
+        --ignore-background        Leave out only background color reaching image edges (preserves enclosed shapes)
+        --keep-colors <#HEX,...>   Trace only specified palette colors (e.g. '#ff0000,#00ff00')
+        --no-logo-white            Flat Logo mode: do not trace white as separate color
         --overlapping              Trace stacked overlapping layers (prevents hairline gaps)
         --abutting                 Trace abutting flush layers (default)
         --shapes                   Recognize true geometric shapes (circles, rects, polygons)
@@ -248,6 +251,18 @@ fn apply_json_overrides(params: &mut TraceParams, patch: &Value) {
         if let Some(v) = obj.get("ignoreColor").and_then(|v| v.as_str()) {
             params.ignore_color = Some(v.to_string());
         }
+        if let Some(v) = obj.get("ignoreBackground").and_then(|v| v.as_bool()) {
+            params.ignore_background = v;
+        }
+        if let Some(v) = obj.get("keepColors").and_then(|v| v.as_array()) {
+            params.keep_colors = v
+                .iter()
+                .filter_map(|c| c.as_str().map(|s| s.to_string()))
+                .collect();
+        }
+        if let Some(v) = obj.get("logoWhite").and_then(|v| v.as_bool()) {
+            params.logo_white = v;
+        }
         if let Some(v) = obj.get("shapes").and_then(|v| v.as_bool()) {
             params.shapes = v;
         }
@@ -291,6 +306,9 @@ fn run() -> Result<(), String> {
     let mut corners_override: Option<f64> = None;
     let mut ignore_white_override: Option<bool> = None;
     let mut ignore_color_override: Option<String> = None;
+    let mut ignore_background_override: Option<bool> = None;
+    let mut keep_colors_override: Option<Vec<String>> = None;
+    let mut logo_white_override: Option<bool> = None;
     let mut method_override: Option<Method> = None;
     let mut shapes_override: Option<bool> = None;
     let mut strokes_override: Option<bool> = None;
@@ -372,6 +390,22 @@ fn run() -> Result<(), String> {
             }
             "--ignore-color" => {
                 ignore_color_override = it.next().cloned();
+            }
+            "--ignore-background" => {
+                ignore_background_override = Some(true);
+            }
+            "--keep-colors" => {
+                if let Some(list) = it.next() {
+                    let colors = list
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    keep_colors_override = Some(colors);
+                }
+            }
+            "--no-logo-white" => {
+                logo_white_override = Some(false);
             }
             "--overlapping" => {
                 method_override = Some(Method::Overlapping);
@@ -518,6 +552,15 @@ fn run() -> Result<(), String> {
     }
     if let Some(c) = ignore_color_override {
         params.ignore_color = Some(c);
+    }
+    if let Some(ib) = ignore_background_override {
+        params.ignore_background = ib;
+    }
+    if let Some(kc) = keep_colors_override {
+        params.keep_colors = kc;
+    }
+    if let Some(lw) = logo_white_override {
+        params.logo_white = lw;
     }
     if let Some(m) = method_override {
         params.method = m;

@@ -55,7 +55,8 @@ def get_vectorcraft_bin():
 def run_vectorcraft(image_bytes, preset="Flat Logo", colors=8, ignore_white=True,
                     method="overlapping", shapes=True, snap_curves=True,
                     strokes=False, stroke_width=10, noise=10, simplify=None,
-                    unite_same_color=False, width_mm=None):
+                    unite_same_color=False, width_mm=None, ignore_background=False,
+                    keep_colors=None):
     """Execute VectorCraft native Rust vectorizer via headless CLI."""
     bin_path, is_mini = get_vectorcraft_bin()
     if not bin_path:
@@ -108,6 +109,11 @@ def run_vectorcraft(image_bytes, preset="Flat Logo", colors=8, ignore_white=True
                 cmd.append("--unite-same-color")
             if width_mm is not None:
                 cmd.extend(["--width-mm", str(float(width_mm))])
+            if ignore_background:
+                cmd.append("--ignore-background")
+            if keep_colors:
+                c_str = ",".join(keep_colors) if isinstance(keep_colors, (list, tuple)) else str(keep_colors)
+                cmd.extend(["--keep-colors", c_str])
 
             proc = subprocess.run(cmd, capture_output=True, text=True, check=True)
             try:
@@ -473,6 +479,8 @@ class VectorizerHandler(BaseHTTPRequestHandler):
 
             vc_unite = payload.get("unite", False)
             vc_width_mm = payload.get("width_mm")
+            vc_ignore_bg = payload.get("ignore_background", False)
+            vc_keep_colors = payload.get("keep_colors")
 
             def execute_vectorcraft():
                 res = run_vectorcraft(
@@ -489,6 +497,8 @@ class VectorizerHandler(BaseHTTPRequestHandler):
                     simplify=simplify,
                     unite_same_color=vc_unite,
                     width_mm=vc_width_mm,
+                    ignore_background=vc_ignore_bg,
+                    keep_colors=vc_keep_colors,
                 )
                 res["raster_width"] = w
                 res["raster_height"] = h
