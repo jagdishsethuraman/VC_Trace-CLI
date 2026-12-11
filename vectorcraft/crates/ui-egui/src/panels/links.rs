@@ -26,7 +26,7 @@ use craft::behavior::{IconId, Selection, keyed};
 use craft::host::{PickKind, PickRequest, Picked};
 use craft::keymap::CommandRef;
 use craft::ui::buttons::IconButton;
-use craft::ui::contract::{Bind, CollectionEvent, FieldLayout, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{Bind, CollectionEvent, FieldLayout, Props as _, Scroll, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::display::{Elide, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::{Row, Stack};
@@ -117,6 +117,12 @@ impl Cache {
     /// Object `id` outside the layer tree, as [`cached`] collected it.
     pub(super) fn nested_node(&self, id: u64) -> Option<&Arc<vectorcraft_doc::Node>> {
         self.nested.binary_search_by_key(&id, |(n, _)| *n).ok().and_then(|i| self.nested.get(i)).map(|(_, n)| n)
+    }
+
+    /// The object of row `id` of `doc`, for its thumbnail: by the layer tree's index, or, for an
+    /// object outside the layer tree, as [`cached`] collected it.
+    pub(super) fn row_node(&self, doc: &vectorcraft_doc::Document, id: NodeId) -> Option<Arc<vectorcraft_doc::Node>> {
+        super::layers::node_arc(doc, id).or_else(|| self.nested_node(id.0).cloned())
     }
 }
 
@@ -406,7 +412,7 @@ pub(crate) fn go_to(app: &mut VectorcraftApp, id: u64) {
     }
     let b: Vec<f64> = r["bounds"].as_array().into_iter().flatten().filter_map(Value::as_f64).collect();
     if let (&[x0, y0, x1, y1], Some(v)) = (&b[..], app.view_mut()) {
-        v.center = vectorcraft_geom::Point::new((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        v.center = craft_geom::Point::new((x0 + x1) / 2.0, (y0 + y1) / 2.0);
         v.fitted = true;
     }
 }
@@ -422,7 +428,22 @@ pub(crate) fn unembed(app: &mut VectorcraftApp, id: u64, name: &str) {
         }
         return;
     }
-    ask(app, PickRequest::save("links").file_name(name), move |app, path| {
+    ask_unembed(app, id, PickRequest::save("links").file_name(name));
+}
+
+/// Asks `request`'s save panel where to write embedded image `id`, and unembeds it there. In the
+/// document portal, which takes only the name answered, a name without an extension opens the panel
+/// again with the stored format's extension added, in the answer's folder.
+fn ask_unembed(app: &mut VectorcraftApp, id: u64, request: PickRequest) {
+    ask(app, request, move |app, path| {
+        let written = vectorcraft_engine::cmd::links::unembed_path(&app.session, id, &path);
+        if let Some((name, folder)) = written.and_then(|written| crate::io::save::portal_ask_again(app, &path, &written)) {
+            let mut request = PickRequest::save("links").file_name(name);
+            if let Some(folder) = folder {
+                request = request.directory(folder);
+            }
+            return ask_unembed(app, id, request);
+        }
         let r = app.run("links.unembed", json!({ "id": id, "path": path }));
         report(app, r, |v| format!("Unembedded to {}", v["path"].as_str().unwrap_or_default()));
     });
@@ -762,21 +783,25 @@ pub fn show(app: &mut VectorcraftApp, ui: &mut Ui) {
     let rows: &[Value] = cache.list["links"].as_array().map_or(&[], Vec::as_slice);
     let by_id: HashMap<u64, &Value> = rows.iter().filter_map(|r| Some((r["id"].as_u64()?, r))).collect();
     let row_ids: Vec<u64> = rows.iter().filter_map(|r| r["id"].as_u64()).collect();
-    // `lookup` gives the objects outside the layer tree.
     let thumbs = super::layers::link_thumbnails(ui.ctx());
-    let nodes = super::layers::NodeThumbs::new(&doc, |id| cache.nested_node(id.0).cloned());
+    let nodes = super::layers::NodeThumbs::new(&doc, |id| cache.row_node(&doc, id));
     let (thumbs, nodes) = (&thumbs, &nodes);
     let ppp = ui.ctx().pixels_per_point();
 
     let mut footer_pick = None;
     let (mut activated, mut menu_for, mut row_act, mut info_reveal) = (None, None, None, None);
     let mut info_copy = None;
+    // Link Info scrolls in at most half the panel's height, so its first rows and the footer's buttons stay in view in
+    // a short panel.
+    let info_room = ui.available_height() / 2.0;
     Panel::new(tl!("Links"))
         .collection_body()
         .footer(|ui, _| {
             Stack::new().fill_width().show(ui, |ui, _| {
                 if o.info {
-                    info_reveal = link_info(ui, view, cache.info.as_ref().map(|(id, i)| (*id, i)), units, &mut info_copy);
+                    Stack::new().fill_width().scroll(Scroll::vertical()).room_height(info_room).show(ui, |ui, _| {
+                        info_reveal = link_info(ui, view, cache.info.as_ref().map(|(id, i)| (*id, i)), units, &mut info_copy);
+                    });
                 }
                 let info = FooterAction::new(IconId::new(if o.info { "chevron-down" } else { "chevron-right" }), tl!("Show Link Info"));
                 let actions = std::iter::once(info).chain(
@@ -926,13 +951,28 @@ fn break_link(app: &mut VectorcraftApp, ids: Vec<u64>) {
     });
 }
 
-/// Embed images `ids` (`links.embed`).
+/// Embed images and placed documents `ids` (`links.embed`). The status names them images while
+/// none is a placed document, and linked files otherwise.
 pub(crate) fn embed_images(app: &mut VectorcraftApp, ids: Vec<u64>) {
+    let documents = app.session.active().is_some_and(|st| {
+        ids.iter().any(|id| st.doc.node(vectorcraft_doc::NodeId(*id)).is_some_and(|n| matches!(n.kind, vectorcraft_doc::NodeKind::PlacedDocument(_))))
+    });
     let r = app.run("links.embed", json!({ "ids": ids }));
     report(app, r, |v| {
         let missing = v["missing"].as_array().map_or(0, Vec::len);
         let n = v["embedded"].as_array().map_or(0, Vec::len);
-        if missing == 0 {
+        if documents {
+            if missing == 0 {
+                crate::i18n::msg_n(n as u64, "Embedded {n} linked file", "Embedded {n} linked files", &[])
+            } else {
+                crate::i18n::msg_n(
+                    n as u64,
+                    "Embedded {n} linked file; {missing} missing: relink or update them first",
+                    "Embedded {n} linked files; {missing} missing: relink or update them first",
+                    &[("missing", &missing.to_string())],
+                )
+            }
+        } else if missing == 0 {
             crate::i18n::msg_n(n as u64, "Embedded {n} image", "Embedded {n} images", &[])
         } else {
             crate::i18n::msg_n(
@@ -1049,14 +1089,14 @@ fn link_info(ui: &mut Ui, app: &VectorcraftApp, info: Option<(u64, &Value)>, uni
     reveal
 }
 
-/// A command row with the state its panel-menu row shows.
-fn entry(app: &VectorcraftApp, f: &Facts, id: &str, params: Value, a: Act) -> (CommandRef, CommandState) {
-    (CommandRef::with_params(id, params), CommandState::new().enabled(can(app, a, f, None)))
+/// A command row named `label` with the state its panel-menu row shows.
+fn entry(app: &VectorcraftApp, f: &Facts, id: &str, params: Value, a: Act, label: &str) -> (CommandRef, CommandState) {
+    (CommandRef::with_params(id, params), CommandState::new().enabled(can(app, a, f, None)).title(tl!(label)))
 }
 
-/// A command row that is always enabled and checked or not.
-fn option_entry(id: &str, params: Value, checked: bool) -> (CommandRef, CommandState) {
-    (CommandRef::with_params(id, params), CommandState::new().enabled(true).checked(checked))
+/// A command row named `label` that is always enabled and checked or not.
+fn option_entry(id: &str, params: Value, checked: bool, label: &str) -> (CommandRef, CommandState) {
+    (CommandRef::with_params(id, params), CommandState::new().enabled(true).checked(checked).title(tl!(label)))
 }
 
 /// The panel menu's command rows with their states, in the groups the menu separates: the link
@@ -1067,29 +1107,39 @@ fn groups(app: &VectorcraftApp) -> [Vec<(CommandRef, CommandState)>; 6] {
     let selected = selected_links(app);
     let f = Facts::of(&cache.list, &selected);
     let o = &app.ui.links.options;
-    let e = |id: &str, params: Value, a: Act| entry(app, &f, id, params, a);
+    let e = |id: &str, params: Value, a: Act, label: &str| entry(app, &f, id, params, a, label);
+    // View › Show Missing Links, also here: checked while the canvas marks them.
+    let marking = app.session.active().map(|st| st.show_missing_links);
+    let show_missing = (
+        CommandRef::with_params("view.showMissingLinks", json!({ "on": marking != Some(true) })),
+        CommandState::new().enabled(marking.is_some()).checked(marking == Some(true)).title(tl!("Show Missing Links")),
+    );
     [
         vec![
-            e("ui.relinkDialog", json!({ "ids": f.all() }), Act::Relink),
-            e("ui.links.relinkToFolder", Value::Null, Act::RelinkToFolder),
-            e("ui.findLinksInFolder", json!({ "ids": f.linked() }), Act::FindInFolder),
-            e("ui.links.goTo", Value::Null, Act::GoTo),
-            e("ui.links.update", Value::Null, Act::Update),
-            e("links.editOriginal", f.file_row(), Act::Edit),
+            e("ui.relinkDialog", json!({ "ids": f.all() }), Act::Relink, "Relink…"),
+            e("ui.links.relinkToFolder", Value::Null, Act::RelinkToFolder, "Relink to Folder…"),
+            e("ui.findLinksInFolder", json!({ "ids": f.linked() }), Act::FindInFolder, "Find in Folder…"),
+            e("ui.links.goTo", Value::Null, Act::GoTo, "Go To Link"),
+            e("ui.links.update", Value::Null, Act::Update, "Update Link"),
+            e("links.editOriginal", f.file_row(), Act::Edit, "Edit Original"),
         ],
         vec![
-            e("ui.links.embed", Value::Null, Act::Embed),
-            e("ui.links.unembed", Value::Null, Act::Unembed),
-            e("ui.placementOptionsDialog", json!({ "ids": f.all() }), Act::Placement),
-            e("links.reveal", f.file_row(), Act::Reveal),
+            e("ui.links.embed", Value::Null, Act::Embed, "Embed Image(s)"),
+            e("ui.links.unembed", Value::Null, Act::Unembed, "Unembed…"),
+            e("ui.placementOptionsDialog", json!({ "ids": f.all() }), Act::Placement, "Placement Options…"),
+            e("links.reveal", f.file_row(), Act::Reveal, "Show in Folder"),
         ],
-        SHOW.iter().map(|(k, _)| option_entry("ui.links.show", json!({ "show": k }), o.show == *k)).collect(),
-        SORT.iter().map(|(k, _)| option_entry("ui.links.sort", json!({ "sort": k }), o.sort == Some(*k))).collect(),
-        vec![e("links.copyInfo", json!({ "ids": f.all() }), Act::CopyInfo)],
+        SHOW.iter().map(|(k, label)| option_entry("ui.links.show", json!({ "show": k }), o.show == *k, label)).collect(),
+        SORT.iter().map(|(k, label)| option_entry("ui.links.sort", json!({ "sort": k }), o.sort == Some(*k), label)).collect(),
+        vec![e("links.copyInfo", json!({ "ids": f.all() }), Act::CopyInfo, "Copy Info")],
         THUMBS
             .iter()
-            .map(|(k, size, _)| option_entry("ui.links.thumbnails", json!({ "size": k }), o.thumb == *size))
-            .chain([option_entry("ui.links.linkInfo", Value::Null, o.info), option_entry("ui.links.dcs", Value::Null, o.dcs)])
+            .map(|(k, size, label)| option_entry("ui.links.thumbnails", json!({ "size": k }), o.thumb == *size, label))
+            .chain([
+                option_entry("ui.links.linkInfo", Value::Null, o.info, "Show Link Info"),
+                option_entry("ui.links.dcs", Value::Null, o.dcs, "Show DCS Transparency Interactions"),
+                show_missing,
+            ])
             .collect(),
     ]
 }

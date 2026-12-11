@@ -12,8 +12,8 @@ use std::time::Instant;
 
 use kurbo::{BezPath, Join, PathEl};
 use serde_json::{Value, json};
-use vectorcraft_geom::{FillRule, PathData};
-use vectorcraft_pathops::{offset_path, remove_redundant_points, simplify, smooth, unite_all};
+use craft_geom::{FillRule, PathData};
+use craft_pathops::{offset_path, remove_redundant_points, simplify, smooth, unite_all};
 use vectorcraft_trace::{
     Method, Mode, PRESET_NAMES, Raster, TraceParams, TraceResult, TracedPath, preset, trace,
 };
